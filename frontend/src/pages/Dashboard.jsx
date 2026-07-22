@@ -15,6 +15,15 @@ export default function Dashboard() {
   const [pos, setPos] = useState(null);
   const [projects, setProjects] = useState(null);
   const [leave, setLeave] = useState(null);
+  const [samples, setSamples] = useState(null);
+  const [proposals, setProposals] = useState(null);
+  const [farmerQueries, setFarmerQueries] = useState(null);
+  const [repositoryItems, setRepositoryItems] = useState(null);
+
+  const needsSamples = ['lab_analyst', 'quality_manager'].includes(user.role);
+  const needsProposals = user.role === 'registry';
+  const needsFarmerQueries = user.role === 'extension_officer';
+  const needsRepository = user.role === 'information_officer';
 
   useEffect(() => {
     api.get('/requisitions').then(setReqs).catch(() => setReqs([]));
@@ -23,9 +32,18 @@ export default function Dashboard() {
     api.get('/purchase-orders').then(setPos).catch(() => setPos([]));
     api.get('/projects').then(setProjects).catch(() => setProjects([]));
     if (user.role === 'hr' || user.role === 'admin') api.get('/leave').then(setLeave).catch(() => setLeave([]));
+    if (needsSamples) api.get('/samples').then(setSamples).catch(() => setSamples([]));
+    if (needsProposals) api.get('/proposals').then(setProposals).catch(() => setProposals([]));
+    if (needsFarmerQueries) api.get('/extension/queries').then(setFarmerQueries).catch(() => setFarmerQueries([]));
+    if (needsRepository) api.get('/repository').then(setRepositoryItems).catch(() => setRepositoryItems([]));
   }, [user.role]);
 
-  const loading = !reqs || !rets || !closures || !pos || !projects || (['hr', 'admin'].includes(user.role) && !leave);
+  const loading = !reqs || !rets || !closures || !pos || !projects
+    || (['hr', 'admin'].includes(user.role) && !leave)
+    || (needsSamples && !samples)
+    || (needsProposals && !proposals)
+    || (needsFarmerQueries && !farmerQueries)
+    || (needsRepository && !repositoryItems);
   if (loading) return <p className="text-sm text-slate-500">Loading your dashboard&hellip;</p>;
 
   const reloadReqs = () => api.get('/requisitions').then(setReqs);
@@ -39,8 +57,25 @@ export default function Dashboard() {
   const readyToPay = role === 'cashier' ? pos.filter(p => p.status === 'pending_cashier') : [];
   const pendingLeave = (role === 'hr' || role === 'admin') ? leave.filter(l => l.status === 'pending') : [];
 
+  // Lab Analyst: tests assigned to them, or unassigned and up for grabs, not yet submitted for review.
+  const myTestRequests = needsSamples && role === 'lab_analyst'
+    ? samples.flatMap(s => s.test_requests.map(tr => ({ ...tr, sample: s })))
+        .filter(tr => (tr.assigned_to === user.id || !tr.assigned_to) && !['awaiting_review', 'reviewed', 'rejected'].includes(tr.status))
+    : [];
+  // Quality Manager: results submitted by an analyst, awaiting their sign-off.
+  const myReviewQueue = needsSamples && role === 'quality_manager'
+    ? samples.flatMap(s => s.test_requests.map(tr => ({ ...tr, sample: s }))).filter(tr => tr.status === 'awaiting_review')
+    : [];
+  // Registry: a funder decision needs recording, or an awarded proposal still needs converting to a project.
+  const myProposalsQueue = needsProposals ? proposals.filter(p => ['submitted', 'awarded'].includes(p.status)) : [];
+  // Extension Officer: farmer/industry queries not yet answered.
+  const myFarmerQueries = needsFarmerQueries ? farmerQueries.filter(q => q.status !== 'answered') : [];
+  // Information Officer: deposits still sitting at "internal" visibility, awaiting the public-release check.
+  const myRepositoryQueue = needsRepository ? repositoryItems.filter(r => r.visibility === 'internal') : [];
+
   const isProjectLead = role === 'project_lead';
-  const totalQueueCount = myQueueReqs.length + myQueuePOs.length + myQueueRets.length + myQueueClosures.length + pendingLeave.length;
+  const totalQueueCount = myQueueReqs.length + myQueuePOs.length + myQueueRets.length + myQueueClosures.length + pendingLeave.length
+    + myTestRequests.length + myReviewQueue.length + myProposalsQueue.length + myFarmerQueries.length + myRepositoryQueue.length;
 
   return (
     <div>
@@ -143,6 +178,68 @@ export default function Dashboard() {
                   <Link key={l.id} to="/leave" className="focus-ring flex items-center justify-between gap-4 rounded-xl px-3 py-3 hover:bg-forest-50">
                     <p className="text-sm text-ink">{l.staff_name} &middot; {l.leave_type} leave &middot; {l.start_date} to {l.end_date}</p>
                   </Link>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {myTestRequests.length > 0 && (
+            <Card className="mb-5">
+              <p className="mb-2 font-display text-base font-semibold text-ink">Tests assigned to you</p>
+              <div className="divide-y divide-ink/5">
+                {myTestRequests.map(tr => (
+                  <EntityRow key={tr.id} to={`/samples/${tr.sample.id}`} refNo={tr.sample.sample_no} title={tr.test_name} subtitle={tr.sample.description} status={tr.status} />
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {myReviewQueue.length > 0 && (
+            <Card className="mb-5">
+              <p className="mb-2 font-display text-base font-semibold text-ink">Test results awaiting your review</p>
+              <div className="divide-y divide-ink/5">
+                {myReviewQueue.map(tr => (
+                  <EntityRow key={tr.id} to={`/samples/${tr.sample.id}`} refNo={tr.sample.sample_no} title={tr.test_name} subtitle={`${tr.sample.description} · entered by ${tr.assigned_to_name || 'an analyst'}`} status={tr.status} />
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {myProposalsQueue.length > 0 && (
+            <Card className="mb-5">
+              <p className="mb-2 font-display text-base font-semibold text-ink">Proposals awaiting registry action</p>
+              <div className="divide-y divide-ink/5">
+                {myProposalsQueue.map(p => (
+                  <EntityRow
+                    key={p.id}
+                    to={`/proposals/${p.id}`}
+                    refNo={p.ref_no || `PROP-${p.id}`}
+                    title={p.title}
+                    subtitle={p.status === 'submitted' ? "Funder decision needs recording" : "Awarded — needs converting to a project"}
+                    status={p.status}
+                  />
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {myFarmerQueries.length > 0 && (
+            <Card className="mb-5">
+              <p className="mb-2 font-display text-base font-semibold text-ink">Farmer &amp; industry queries needing a response</p>
+              <div className="divide-y divide-ink/5">
+                {myFarmerQueries.map(q => (
+                  <EntityRow key={q.id} to="/ext/queries" refNo={q.ref_no} title={q.question} subtitle={`${q.farmer_name} · ${q.category}`} status={q.status} />
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {myRepositoryQueue.length > 0 && (
+            <Card>
+              <p className="mb-2 font-display text-base font-semibold text-ink">Repository deposits awaiting the public-release check</p>
+              <div className="divide-y divide-ink/5">
+                {myRepositoryQueue.map(r => (
+                  <EntityRow key={r.id} to="/ext/repository" refNo={r.item_type} title={r.title} subtitle={`Deposited by ${r.uploaded_by_name}`} status={r.visibility} />
                 ))}
               </div>
             </Card>
